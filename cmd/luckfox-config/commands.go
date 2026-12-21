@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -24,6 +25,7 @@ import (
 	"luckfox-config/internal/config"
 	"luckfox-config/internal/ota"
 	"luckfox-config/internal/peripheral"
+	"luckfox-config/internal/timesync"
 	"luckfox-config/internal/tui"
 	"luckfox-config/internal/version"
 )
@@ -39,6 +41,7 @@ func registerPeripheralCommands(root *cobra.Command) {
 		cmd4G(),
 		cmdGetCSIUnite(),
 		cmdSetCSIUnite(),
+		cmdTimeSync(),
 		cmdBackup(),
 	)
 }
@@ -128,6 +131,28 @@ A reboot is required for the change to take effect.`,
 }
 
 // ─── Backup ───────────────────────────────────────────────────────────────────
+
+func cmdTimeSync() *cobra.Command {
+	var server string
+	cmd := &cobra.Command{
+		Use:          "timesync",
+		Short:        "Sync the system clock from an NTP server",
+		Example:      `  luckfox-config timesync`,
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			res, err := timesync.Sync(server)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Synced with %s: %s (rtt %s)\n",
+				res.Server, res.Time.Format("2006-01-02 15:04:05 MST"), res.RTT.Round(time.Millisecond))
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&server, "server", "s", "", "NTP server to query (default: built-in server list)")
+	return cmd
+}
 
 func cmdBackup() *cobra.Command {
 	return &cobra.Command{

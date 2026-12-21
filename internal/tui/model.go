@@ -20,6 +20,7 @@ import (
 	"luckfox-config/internal/config"
 	"luckfox-config/internal/peripheral"
 	"luckfox-config/internal/pindiagram"
+	"luckfox-config/internal/timesync"
 )
 
 // NavigatePushMsg pushes a new screen onto the navigation stack.
@@ -348,6 +349,7 @@ func newMainMenu(appCtx *AppContext) ListMenuModel {
 			addWithCheck("Display (FBTFT)", "fbtft", "fbtft")
 		}
 
+		items = append(items, MenuItem{Label: "Network Time Sync", Value: "timesync"})
 		items = append(items, MenuItem{Label: "Backup", Value: "backup"})
 		items = append(items, MenuItem{Label: "About / Pin Diagram", Value: "about"})
 		items = append(items, MenuItem{Label: "Update", Value: "ota"})
@@ -370,6 +372,17 @@ func newMainMenu(appCtx *AppContext) ListMenuModel {
 			return NavigatePush(newFBTFTMenu(appCtx))
 		case "ota":
 			return NavigatePush(newOTAMenu(appCtx.ota))
+		case "timesync":
+			return LoadingWork("Syncing system time...", func() tea.Msg {
+				res, err := timesync.Sync("")
+				if err != nil {
+					return StatusMsg{Text: "Time sync failed: " + err.Error(), IsError: true}
+				}
+				return DoneLoadingMsg{
+					Text:     fmt.Sprintf("System time synced from %s: %s", res.Server, res.Time.Format("2006-01-02 15:04:05 MST")),
+					PopCount: -1,
+				}
+			})
 		case "backup":
 			return NavigatePush(newBackupMenu(appCtx))
 		case "about":
