@@ -43,6 +43,7 @@ func main() {
 	root := &cobra.Command{
 		Use:   "luckfox-config",
 		Short: "Luckfox board configuration tool",
+		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
 			if showVersion {
 				fmt.Fprintln(cmd.OutOrStdout(), version.String())

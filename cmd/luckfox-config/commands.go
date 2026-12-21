@@ -29,6 +29,7 @@ func registerPeripheralCommands(root *cobra.Command) {
 		cmdI2C(),
 		cmdSPI(),
 		cmdCAN(),
+		cmd4G(),
 		cmdGetCSIUnite(),
 		cmdSetCSIUnite(),
 		cmdBackup(),
@@ -283,20 +284,18 @@ func cmdPWM() *cobra.Command {
 }
 
 func cmdPWMEnable() *cobra.Command {
-	var pin int
+	var pin, mux int
 	c := &cobra.Command{
 		Use:   "enable <controller> <channel>",
 		Short: "Enable a PWM channel",
-		Example: `  luckfox-config pwm enable 0 2 --pin 5   # PWM0 ch2 on RM_IO5
-  luckfox-config pwm enable 1 0 --pin 8   # PWM1 ch0 on RM_IO8`,
+		Example: `  luckfox-config pwm enable 0 2 --pin 5   # PWM0 ch2 on RM_IO5 (RK3506)
+  luckfox-config pwm enable 1 0 --pin 8   # PWM1 ch0 on RM_IO8 (RK3506)
+  luckfox-config pwm enable 0 5 --mux 1   # fixed-mux boards (RV1106/RV1126B)`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(_ *cobra.Command, args []string) error {
 			ctrl, ch, err := parsePWMArgs(args)
 			if err != nil {
 				return err
-			}
-			if pin < 0 || pin > 31 {
-				return fmt.Errorf("--pin must be 0-31")
 			}
 			appCtx, cleanup, err := quickInit()
 			if err != nil {
@@ -304,30 +303,50 @@ func cmdPWMEnable() *cobra.Command {
 			}
 			defer cleanup()
 
-			id := fmt.Sprintf("pwm%d_ch%d", ctrl, ch)
-			p, err := appCtx.Registry.Get(id)
+			label := fmt.Sprintf("PWM%d channel %d", ctrl, ch)
+			rmio := isRMIOMode(appCtx.Board.ConfigMode)
+			var p peripheral.Peripheral
+			if rmio {
+				if pin < 0 || pin > 31 {
+					return fmt.Errorf("--pin must be 0-31")
+				}
+				p, err = appCtx.Registry.Get(fmt.Sprintf("pwm%d_ch%d", ctrl, ch))
+			} else {
+				if pin >= 0 {
+					return fmt.Errorf("--pin is only valid on RM_IO boards (RK3506), use --mux on this board")
+				}
+				prefix := pwmMuxPrefix(appCtx.Board.PinctrlNaming, ctrl, ch)
+				p, err = pickMuxPeripheral(appCtx.Registry, label, prefix, mux)
+			}
 			if err != nil {
 				return err
 			}
 			pw := p.(*peripheral.PWM)
 			if pw.SystemReserved() {
-				return fmt.Errorf("%s is enabled by the base device tree and cannot be claimed or released at runtime (RK3506 pwm teardown bug); change the pwm node in the board device tree instead", id)
+				return fmt.Errorf("%s is enabled by the base device tree and cannot be claimed or released at runtime (RK3506 pwm teardown bug); change the pwm node in the board device tree instead", p.ID())
 			}
-			pw.SetPin(pin)
+			if rmio {
+				pw.SetPin(pin)
+			}
 			if err := p.Enable(context.Background()); err != nil {
 				return err
 			}
-			fmt.Printf("PWM%d channel %d enabled on RM_IO%d\n", ctrl, ch, pin)
+			if rmio {
+				fmt.Printf("PWM%d channel %d enabled on RM_IO%d\n", ctrl, ch, pin)
+			} else {
+				fmt.Printf("%s enabled (%s)\n", label, muxTag(p.ID()))
+			}
 			return nil
 		},
 	}
-	c.Flags().IntVar(&pin, "pin", -1, "RM_IO pin number (required)")
-	_ = c.MarkFlagRequired("pin")
+	c.Flags().IntVar(&pin, "pin", -1, "RM_IO pin number (RK3506 RM_IO boards only, required)")
+	c.Flags().IntVar(&mux, "mux", -1, "Pin mux index (fixed-mux boards only, auto-selected when unique)")
 	return c
 }
 
 func cmdPWMDisable() *cobra.Command {
-	return &cobra.Command{
+	var mux int
+	c := &cobra.Command{
 		Use:     "disable <controller> <channel>",
 		Short:   "Disable a PWM channel",
 		Example: `  luckfox-config pwm disable 0 2`,
@@ -343,31 +362,42 @@ func cmdPWMDisable() *cobra.Command {
 			}
 			defer cleanup()
 
-			id := fmt.Sprintf("pwm%d_ch%d", ctrl, ch)
-			p, err := appCtx.Registry.Get(id)
+			label := fmt.Sprintf("PWM%d channel %d", ctrl, ch)
+			rmio := isRMIOMode(appCtx.Board.ConfigMode)
+			var p peripheral.Peripheral
+			if rmio {
+				p, err = appCtx.Registry.Get(fmt.Sprintf("pwm%d_ch%d", ctrl, ch))
+			} else {
+				prefix := pwmMuxPrefix(appCtx.Board.PinctrlNaming, ctrl, ch)
+				p, err = pickMuxPeripheral(appCtx.Registry, label, prefix, mux)
+			}
 			if err != nil {
 				return err
 			}
 			if err := p.Disable(context.Background()); err != nil {
 				return err
 			}
-			fmt.Printf("PWM%d channel %d disabled\n", ctrl, ch)
-			if strings.ToLower(appCtx.Board.ConfigMode) == "rmio" {
+			if rmio {
+				fmt.Printf("%s disabled\n", label)
 				fmt.Println("note: RK3506 keeps the pwm controller alive until reboot (kernel pwmchip teardown bug), so the channel is released on the next boot")
+			} else {
+				fmt.Printf("%s disabled (%s)\n", label, muxTag(p.ID()))
 			}
 			return nil
 		},
 	}
+	c.Flags().IntVar(&mux, "mux", -1, "Pin mux index (fixed-mux boards only, auto-selected when unique)")
+	return c
 }
 
 func parsePWMArgs(args []string) (ctrl, ch int, err error) {
 	ctrl, err = strconv.Atoi(args[0])
-	if err != nil || ctrl < 0 || ctrl > 1 {
-		return 0, 0, fmt.Errorf("controller must be 0 or 1, got %q", args[0])
+	if err != nil || ctrl < 0 || ctrl > 3 {
+		return 0, 0, fmt.Errorf("controller must be 0-3, got %q", args[0])
 	}
 	ch, err = strconv.Atoi(args[1])
-	if err != nil || ch < 0 || ch > 7 {
-		return 0, 0, fmt.Errorf("channel must be 0-7, got %q", args[1])
+	if err != nil || ch < 0 || ch > 11 {
+		return 0, 0, fmt.Errorf("channel must be 0-11, got %q", args[1])
 	}
 	return ctrl, ch, nil
 }
@@ -384,21 +414,16 @@ func cmdUART() *cobra.Command {
 }
 
 func cmdUARTEnable() *cobra.Command {
-	var tx, rx int
+	var tx, rx, mux int
 	c := &cobra.Command{
-		Use:     "enable <N>",
-		Short:   "Enable a UART (N = 1-4)",
-		Example: `  luckfox-config uart enable 1 --tx 5 --rx 6`,
-		Args:    cobra.ExactArgs(1),
+		Use:   "enable <N>",
+		Short: "Enable a UART (N = 0-7)",
+		Example: `  luckfox-config uart enable 1 --tx 5 --rx 6   # RM_IO boards (RK3506)
+  luckfox-config uart enable 3 --mux 0         # fixed-mux boards (RV1106/RV1126B)`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			n, err := parsePeriphNum(args[0], 1, 4, "UART")
+			n, err := parsePeriphNum(args[0], 0, 7, "UART")
 			if err != nil {
-				return err
-			}
-			if err := validatePin("--tx", tx); err != nil {
-				return err
-			}
-			if err := validatePin("--rx", rx); err != nil {
 				return err
 			}
 			appCtx, cleanup, err := quickInit()
@@ -407,33 +432,47 @@ func cmdUARTEnable() *cobra.Command {
 			}
 			defer cleanup()
 
-			p, err := appCtx.Registry.Get(fmt.Sprintf("uart%d", n))
+			rmio := isRMIOMode(appCtx.Board.ConfigMode)
+			var p peripheral.Peripheral
+			if rmio {
+				if err := validatePin("--tx", tx); err != nil {
+					return err
+				}
+				if err := validatePin("--rx", rx); err != nil {
+					return err
+				}
+				p, err = appCtx.Registry.Get(fmt.Sprintf("uart%d", n))
+			} else {
+				if tx >= 0 || rx >= 0 {
+					return fmt.Errorf("--tx/--rx are only valid on RM_IO boards (RK3506), use --mux on this board")
+				}
+				p, err = pickMuxPeripheral(appCtx.Registry, fmt.Sprintf("UART%d", n), fmt.Sprintf("uart%dm", n), mux)
+			}
 			if err != nil {
 				return err
 			}
-			p.(*peripheral.UART).SetPins(tx, rx)
+			if rmio {
+				p.(*peripheral.UART).SetPins(tx, rx)
+			}
 			if err := p.Enable(context.Background()); err != nil {
 				return err
 			}
-			fmt.Printf("UART%d enabled: TX=RM_IO%d RX=RM_IO%d\n", n, tx, rx)
+			if rmio {
+				fmt.Printf("UART%d enabled: TX=RM_IO%d RX=RM_IO%d\n", n, tx, rx)
+			} else {
+				fmt.Printf("UART%d enabled (%s)\n", n, muxTag(p.ID()))
+			}
 			return nil
 		},
 	}
-	c.Flags().IntVar(&tx, "tx", -1, "TX RM_IO pin (required)")
-	c.Flags().IntVar(&rx, "rx", -1, "RX RM_IO pin (required)")
-	_ = c.MarkFlagRequired("tx")
-	_ = c.MarkFlagRequired("rx")
+	c.Flags().IntVar(&tx, "tx", -1, "TX RM_IO pin (RK3506 RM_IO boards only, required)")
+	c.Flags().IntVar(&rx, "rx", -1, "RX RM_IO pin (RK3506 RM_IO boards only, required)")
+	c.Flags().IntVar(&mux, "mux", -1, "Pin mux index (fixed-mux boards only, auto-selected when unique)")
 	return c
 }
 
 func cmdUARTDisable() *cobra.Command {
-	return &cobra.Command{
-		Use:     "disable <N>",
-		Short:   "Disable a UART (N = 1-4)",
-		Example: `  luckfox-config uart disable 1`,
-		Args:    cobra.ExactArgs(1),
-		RunE:    makeDisableCmd("uart", 1, 4, "UART"),
-	}
+	return makeDisableCmd("uart", 0, 7, "UART")
 }
 
 // ─── I2C ─────────────────────────────────────────────────────────────────────
@@ -448,22 +487,17 @@ func cmdI2C() *cobra.Command {
 }
 
 func cmdI2CEnable() *cobra.Command {
-	var sda, scl, speed int
+	var sda, scl, speed, mux int
 	c := &cobra.Command{
 		Use:   "enable <N>",
-		Short: "Enable an I2C bus (N = 0-2)",
-		Example: `  luckfox-config i2c enable 0 --sda 0 --scl 1
-  luckfox-config i2c enable 1 --sda 2 --scl 3 --speed 400000`,
+		Short: "Enable an I2C bus (N = 0-5)",
+		Example: `  luckfox-config i2c enable 0 --sda 0 --scl 1  # RK3506 RM_IO boards
+  luckfox-config i2c enable 1 --sda 2 --scl 3 --speed 400000
+  luckfox-config i2c enable 3 --mux 1                     # fixed-mux boards`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			n, err := parsePeriphNum(args[0], 0, 2, "I2C")
+			n, err := parsePeriphNum(args[0], 0, 5, "I2C")
 			if err != nil {
-				return err
-			}
-			if err := validatePin("--sda", sda); err != nil {
-				return err
-			}
-			if err := validatePin("--scl", scl); err != nil {
 				return err
 			}
 			appCtx, cleanup, err := quickInit()
@@ -472,38 +506,52 @@ func cmdI2CEnable() *cobra.Command {
 			}
 			defer cleanup()
 
-			p, err := appCtx.Registry.Get(fmt.Sprintf("i2c%d", n))
+			rmio := isRMIOMode(appCtx.Board.ConfigMode)
+			var p peripheral.Peripheral
+			if rmio {
+				if err := validatePin("--sda", sda); err != nil {
+					return err
+				}
+				if err := validatePin("--scl", scl); err != nil {
+					return err
+				}
+				p, err = appCtx.Registry.Get(fmt.Sprintf("i2c%d", n))
+			} else {
+				if sda >= 0 || scl >= 0 {
+					return fmt.Errorf("--sda/--scl are only valid on RM_IO boards (RK3506), use --mux on this board")
+				}
+				p, err = pickMuxPeripheral(appCtx.Registry, fmt.Sprintf("I2C%d", n), fmt.Sprintf("i2c%dm", n), mux)
+			}
 			if err != nil {
 				return err
 			}
 			i := p.(*peripheral.I2C)
-			i.SetPins(sda, scl)
+			if rmio {
+				i.SetPins(sda, scl)
+			}
 			if speed > 0 {
 				i.SetSpeed(speed)
 			}
 			if err := p.Enable(context.Background()); err != nil {
 				return err
 			}
-			fmt.Printf("I2C%d enabled: SDA=RM_IO%d SCL=RM_IO%d speed=%dHz\n", n, sda, scl, speed)
+			if rmio {
+				fmt.Printf("I2C%d enabled: SDA=RM_IO%d SCL=RM_IO%d speed=%dHz\n", n, sda, scl, speed)
+			} else {
+				fmt.Printf("I2C%d enabled (%s) speed=%dHz\n", n, muxTag(p.ID()), speed)
+			}
 			return nil
 		},
 	}
-	c.Flags().IntVar(&sda, "sda", -1, "SDA RM_IO pin (required)")
-	c.Flags().IntVar(&scl, "scl", -1, "SCL RM_IO pin (required)")
+	c.Flags().IntVar(&sda, "sda", -1, "SDA RM_IO pin (RK3506 RM_IO boards only, required)")
+	c.Flags().IntVar(&scl, "scl", -1, "SCL RM_IO pin (RK3506 RM_IO boards only, required)")
 	c.Flags().IntVar(&speed, "speed", 5000000, "Clock speed in Hz (default 5000000)")
-	_ = c.MarkFlagRequired("sda")
-	_ = c.MarkFlagRequired("scl")
+	c.Flags().IntVar(&mux, "mux", -1, "Pin mux index (fixed-mux boards only, auto-selected when unique)")
 	return c
 }
 
 func cmdI2CDisable() *cobra.Command {
-	return &cobra.Command{
-		Use:     "disable <N>",
-		Short:   "Disable an I2C bus (N = 0-2)",
-		Example: `  luckfox-config i2c disable 0`,
-		Args:    cobra.ExactArgs(1),
-		RunE:    makeDisableCmd("i2c", 0, 2, "I2C"),
-	}
+	return makeDisableCmd("i2c", 0, 5, "I2C")
 }
 
 // ─── SPI ─────────────────────────────────────────────────────────────────────
@@ -518,22 +566,19 @@ func cmdSPI() *cobra.Command {
 }
 
 func cmdSPIEnable() *cobra.Command {
-	var sclk, mosi, miso, cs, speed int
+	var sclk, mosi, miso, cs, speed, mux int
+	var noMiso, noCS bool
 	c := &cobra.Command{
 		Use:   "enable <N>",
 		Short: "Enable an SPI bus (N = 0-1)",
-		Example: `  luckfox-config spi enable 0 --sclk 4 --mosi 5 --miso 6 --cs 7
-  luckfox-config spi enable 0 --sclk 4 --mosi 5          # MISO and CS optional`,
+		Example: `  luckfox-config spi enable 0 --sclk 4 --mosi 5 --miso 6 --cs 7  # RK3506 RM_IO boards
+  luckfox-config spi enable 0 --sclk 4 --mosi 5          # MISO and CS optional
+  luckfox-config spi enable 0 --mux 0                    # fixed-mux boards
+  luckfox-config spi enable 0 --mux 0 --no-miso --no-cs  # SCLK + MOSI only (RV1106)`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			n, err := parsePeriphNum(args[0], 0, 1, "SPI")
 			if err != nil {
-				return err
-			}
-			if err := validatePin("--sclk", sclk); err != nil {
-				return err
-			}
-			if err := validatePin("--mosi", mosi); err != nil {
 				return err
 			}
 			appCtx, cleanup, err := quickInit()
@@ -542,41 +587,66 @@ func cmdSPIEnable() *cobra.Command {
 			}
 			defer cleanup()
 
-			p, err := appCtx.Registry.Get(fmt.Sprintf("spi%d", n))
+			rmio := isRMIOMode(appCtx.Board.ConfigMode)
+			var p peripheral.Peripheral
+			if rmio {
+				if noMiso || noCS {
+					return fmt.Errorf("--no-miso/--no-cs are only valid on fixed-mux boards, use --miso -1 / --cs -1 on RM_IO boards (RK3506) instead")
+				}
+				if err := validatePin("--sclk", sclk); err != nil {
+					return err
+				}
+				if err := validatePin("--mosi", mosi); err != nil {
+					return err
+				}
+				p, err = appCtx.Registry.Get(fmt.Sprintf("spi%d", n))
+			} else {
+				if sclk >= 0 || mosi >= 0 || miso >= 0 || cs >= 0 {
+					return fmt.Errorf("--sclk/--mosi/--miso/--cs are only valid on RM_IO boards (RK3506), use --mux on this board")
+				}
+				if (noMiso || noCS) && !appCtx.Board.SplitSPI {
+					return fmt.Errorf("this board keeps MISO/CS0 in the shared SPI pin group and cannot drop them")
+				}
+				p, err = pickMuxPeripheral(appCtx.Registry, fmt.Sprintf("SPI%d", n), fmt.Sprintf("spi%dm", n), mux)
+			}
 			if err != nil {
 				return err
 			}
 			s := p.(*peripheral.SPI)
-			s.SetPins(sclk, mosi, miso, cs)
+			if rmio {
+				s.SetPins(sclk, mosi, miso, cs)
+			} else if noMiso || noCS {
+				s.SetSignalUsage(!noCS, !noMiso)
+			}
 			if speed > 0 {
 				s.SetSpeed(speed)
 			}
 			if err := p.Enable(context.Background()); err != nil {
 				return err
 			}
-			fmt.Printf("SPI%d enabled: SCLK=RM_IO%d MOSI=RM_IO%d MISO=%s CS=%s speed=%dHz\n",
-				n, sclk, mosi, pinStr(miso), pinStr(cs), speed)
+			if rmio {
+				fmt.Printf("SPI%d enabled: SCLK=RM_IO%d MOSI=RM_IO%d MISO=%s CS=%s speed=%dHz\n",
+					n, sclk, mosi, pinStr(miso), pinStr(cs), speed)
+			} else {
+				fmt.Printf("SPI%d enabled (%s) MISO=%s CS=%s speed=%dHz\n",
+					n, muxTag(p.ID()), onOff(s.MISOEnabled() && appCtx.Board.SplitSPI), onOff(s.CSEnabled() && appCtx.Board.SplitSPI), speed)
+			}
 			return nil
 		},
 	}
-	c.Flags().IntVar(&sclk, "sclk", -1, "SCLK RM_IO pin (required)")
-	c.Flags().IntVar(&mosi, "mosi", -1, "MOSI RM_IO pin (required)")
-	c.Flags().IntVar(&miso, "miso", -1, "MISO RM_IO pin (-1 = disabled)")
-	c.Flags().IntVar(&cs, "cs", -1, "CS RM_IO pin (-1 = disabled)")
+	c.Flags().IntVar(&sclk, "sclk", -1, "SCLK RM_IO pin (RK3506 RM_IO boards only, required)")
+	c.Flags().IntVar(&mosi, "mosi", -1, "MOSI RM_IO pin (RK3506 RM_IO boards only, required)")
+	c.Flags().IntVar(&miso, "miso", -1, "MISO RM_IO pin (-1 = disabled, RK3506 RM_IO boards only)")
+	c.Flags().IntVar(&cs, "cs", -1, "CS RM_IO pin (-1 = disabled, RK3506 RM_IO boards only)")
 	c.Flags().IntVar(&speed, "speed", 10000000, "Clock speed in Hz (default 10000000)")
-	_ = c.MarkFlagRequired("sclk")
-	_ = c.MarkFlagRequired("mosi")
+	c.Flags().IntVar(&mux, "mux", -1, "Pin mux index (fixed-mux boards only, auto-selected when unique)")
+	c.Flags().BoolVar(&noMiso, "no-miso", false, "Release the MISO pin (fixed-mux boards with split SPI only)")
+	c.Flags().BoolVar(&noCS, "no-cs", false, "Release the CS0 pin (fixed-mux boards with split SPI only)")
 	return c
 }
 
 func cmdSPIDisable() *cobra.Command {
-	return &cobra.Command{
-		Use:     "disable <N>",
-		Short:   "Disable an SPI bus (N = 0-1)",
-		Example: `  luckfox-config spi disable 0`,
-		Args:    cobra.ExactArgs(1),
-		RunE:    makeDisableCmd("spi", 0, 1, "SPI"),
-	}
+	return makeDisableCmd("spi", 0, 1, "SPI")
 }
 
 // ─── CAN ─────────────────────────────────────────────────────────────────────
@@ -591,22 +661,17 @@ func cmdCAN() *cobra.Command {
 }
 
 func cmdCANEnable() *cobra.Command {
-	var tx, rx, speed int
+	var tx, rx, speed, mux int
 	c := &cobra.Command{
 		Use:   "enable <N>",
 		Short: "Enable a CAN bus (N = 0-1)",
-		Example: `  luckfox-config can enable 0 --tx 8 --rx 9
-  luckfox-config can enable 0 --tx 8 --rx 9 --speed 1000000`,
+		Example: `  luckfox-config can enable 0 --tx 8 --rx 9  # RK3506 RM_IO boards
+  luckfox-config can enable 0 --tx 8 --rx 9 --speed 1000000
+  luckfox-config can enable 0 --mux 0                     # fixed-mux boards`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			n, err := parsePeriphNum(args[0], 0, 1, "CAN")
 			if err != nil {
-				return err
-			}
-			if err := validatePin("--tx", tx); err != nil {
-				return err
-			}
-			if err := validatePin("--rx", rx); err != nil {
 				return err
 			}
 			appCtx, cleanup, err := quickInit()
@@ -615,38 +680,204 @@ func cmdCANEnable() *cobra.Command {
 			}
 			defer cleanup()
 
-			p, err := appCtx.Registry.Get(fmt.Sprintf("can%d", n))
+			rmio := isRMIOMode(appCtx.Board.ConfigMode)
+			var p peripheral.Peripheral
+			if rmio {
+				if err := validatePin("--tx", tx); err != nil {
+					return err
+				}
+				if err := validatePin("--rx", rx); err != nil {
+					return err
+				}
+				p, err = appCtx.Registry.Get(fmt.Sprintf("can%d", n))
+			} else {
+				if tx >= 0 || rx >= 0 {
+					return fmt.Errorf("--tx/--rx are only valid on RM_IO boards (RK3506), use --mux on this board")
+				}
+				p, err = pickMuxPeripheral(appCtx.Registry, fmt.Sprintf("CAN%d", n), fmt.Sprintf("can%dm", n), mux)
+			}
 			if err != nil {
 				return err
 			}
-			c := p.(*peripheral.CAN)
-			c.SetPins(tx, rx)
+			ci := p.(*peripheral.CAN)
+			if rmio {
+				ci.SetPins(tx, rx)
+			}
 			if speed > 0 {
-				c.SetSpeed(speed)
+				ci.SetSpeed(speed)
 			}
 			if err := p.Enable(context.Background()); err != nil {
 				return err
 			}
-			fmt.Printf("CAN%d enabled: TX=RM_IO%d RX=RM_IO%d speed=%dHz\n", n, tx, rx, speed)
+			if rmio {
+				fmt.Printf("CAN%d enabled: TX=RM_IO%d RX=RM_IO%d speed=%dHz\n", n, tx, rx, speed)
+			} else {
+				fmt.Printf("CAN%d enabled (%s) speed=%dHz\n", n, muxTag(p.ID()), speed)
+			}
 			return nil
 		},
 	}
-	c.Flags().IntVar(&tx, "tx", -1, "TX RM_IO pin (required)")
-	c.Flags().IntVar(&rx, "rx", -1, "RX RM_IO pin (required)")
+	c.Flags().IntVar(&tx, "tx", -1, "TX RM_IO pin (RK3506 RM_IO boards only, required)")
+	c.Flags().IntVar(&rx, "rx", -1, "RX RM_IO pin (RK3506 RM_IO boards only, required)")
 	c.Flags().IntVar(&speed, "speed", 300000000, "Assigned clock rate in Hz (default 300000000)")
-	_ = c.MarkFlagRequired("tx")
-	_ = c.MarkFlagRequired("rx")
+	c.Flags().IntVar(&mux, "mux", -1, "Pin mux index (fixed-mux boards only, auto-selected when unique)")
 	return c
 }
 
 func cmdCANDisable() *cobra.Command {
-	return &cobra.Command{
-		Use:     "disable <N>",
-		Short:   "Disable a CAN bus (N = 0-1)",
-		Example: `  luckfox-config can disable 0`,
-		Args:    cobra.ExactArgs(1),
-		RunE:    makeDisableCmd("can", 0, 1, "CAN"),
+	return makeDisableCmd("can", 0, 1, "CAN")
+}
+
+// ─── 4G Module ────────────────────────────────────────────────────────────────
+
+func cmd4G() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "4g",
+		Short: "LTE/4G module configuration",
 	}
+	cmd.AddCommand(cmd4GStatus(), cmd4GEnable(), cmd4GDisable())
+	return cmd
+}
+
+func get4GModule(appCtx *tui.AppContext) (*peripheral.Module4G, error) {
+	p, err := appCtx.Registry.Get("module_4g")
+	if err != nil {
+		return nil, fmt.Errorf("4G module is not supported on this board")
+	}
+	m, ok := p.(*peripheral.Module4G)
+	if !ok {
+		return nil, fmt.Errorf("4G module is not supported on this board")
+	}
+	return m, nil
+}
+
+func cmd4GStatus() *cobra.Command {
+	return &cobra.Command{
+		Use:     "status",
+		Short:   "Print the saved 4G module configuration",
+		Example: `  luckfox-config 4g status`,
+		Args:    cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			appCtx, cleanup, err := quickInit()
+			if err != nil {
+				return err
+			}
+			defer cleanup()
+
+			if _, err := get4GModule(appCtx); err != nil {
+				return err
+			}
+
+			enabled := appCtx.Cfg.Get("MODULE_4G", "ENABLE") == "1"
+			mode := appCtx.Cfg.GetDefault("MODULE_4G", "MODE", "ndis")
+			apn := appCtx.Cfg.Get("MODULE_4G", "APN")
+			fmt.Printf("ENABLE=%d MODE=%s APN=%s\n", boolToInt(enabled), mode, apn)
+			return nil
+		},
+	}
+}
+
+func cmd4GEnable() *cobra.Command {
+	var apn string
+	c := &cobra.Command{
+		Use:   "enable [wwan|ndis|ppp]",
+		Short: "Enable the 4G module in the given connection mode",
+		Long: `Enable the 4G module and switch it to the given connection mode.
+
+  wwan  WWAN mode (simcom-cm)
+  ndis  NDIS USB gadget mode (default)
+  ppp   PPP dial-up mode (requires --apn)`,
+		Example: `  luckfox-config 4g enable wwan
+  luckfox-config 4g enable ppp --apn cmnet`,
+		Args: cobra.MaximumNArgs(1),
+		SilenceUsage: true,
+		RunE: func(_ *cobra.Command, args []string) error {
+			appCtx, cleanup, err := quickInit()
+			if err != nil {
+				return err
+			}
+			defer cleanup()
+
+			m, err := get4GModule(appCtx)
+			if err != nil {
+				return err
+			}
+
+			mode := appCtx.Cfg.GetDefault("MODULE_4G", "MODE", "ndis")
+			if len(args) == 1 {
+				mode = args[0]
+			}
+			switch mode {
+			case "wwan", "ndis", "ppp":
+			default:
+				return fmt.Errorf("mode must be wwan, ndis or ppp, got %q", mode)
+			}
+
+			pairs := map[string]string{
+				"ENABLE": "1",
+				"MODE":   mode,
+			}
+			if mode == "ppp" {
+				if apn == "" {
+					apn = appCtx.Cfg.Get("MODULE_4G", "APN")
+				}
+				if apn == "" {
+					return fmt.Errorf("PPP mode requires an APN (use --apn)")
+				}
+				pairs["APN"] = apn
+			}
+			if err := appCtx.Cfg.SetMulti("MODULE_4G", pairs); err != nil {
+				return err
+			}
+
+			if err := m.Enable(appCtx.Ctx); err != nil {
+				return err
+			}
+			if mode == "ppp" {
+				fmt.Printf("4G module enabled in PPP mode with APN=%s\n", apn)
+				return nil
+			}
+			fmt.Printf("4G module enabled in %s mode\n", strings.ToUpper(mode))
+			return nil
+		},
+	}
+	c.Flags().StringVar(&apn, "apn", "", "Access point name (required for PPP mode)")
+	return c
+}
+
+func cmd4GDisable() *cobra.Command {
+	return &cobra.Command{
+		Use:     "disable",
+		Short:   "Disable the 4G module",
+		Example: `  luckfox-config 4g disable`,
+		Args:    cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			appCtx, cleanup, err := quickInit()
+			if err != nil {
+				return err
+			}
+			defer cleanup()
+
+			m, err := get4GModule(appCtx)
+			if err != nil {
+				return err
+			}
+			if err := m.Disable(appCtx.Ctx); err != nil {
+				return err
+			}
+			fmt.Println("4G module disabled")
+			return nil
+		},
+	}
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -665,42 +896,103 @@ func quickInit() (*tui.AppContext, func(), error) {
 	return appCtx, func() {}, nil
 }
 
-// makeDisableCmd returns a RunE for <prefix> disable <N> commands.
-func makeDisableCmd(prefix string, min, max int, label string) func(*cobra.Command, []string) error {
-	return func(_ *cobra.Command, args []string) error {
-		n, err := parsePeriphNum(args[0], min, max, label)
-		if err != nil {
-			return err
-		}
-		appCtx, cleanup, err := quickInit()
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-
-		id := fmt.Sprintf("%s%d", prefix, n)
-		p, err := appCtx.Registry.Get(id)
-		if err != nil {
-			// If not found, try searching for any mux (e.g. uart1m0)
-			found := false
-			for _, item := range appCtx.Registry.All() {
-				if strings.HasPrefix(item.ID(), id+"m") {
-					p = item
-					found = true
-					break
-				}
-			}
-			if !found {
+// Fixed-mux boards select the mux with --mux (auto-selected when unique).
+func makeDisableCmd(prefix string, min, max int, label string) *cobra.Command {
+	var mux int
+	c := &cobra.Command{
+		Use:     "disable <N>",
+		Short:   fmt.Sprintf("Disable a %s (N = %d-%d)", label, min, max),
+		Example: fmt.Sprintf("  luckfox-config %s disable %d", prefix, min),
+		Args:    cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			n, err := parsePeriphNum(args[0], min, max, label)
+			if err != nil {
 				return err
 			}
-		}
+			appCtx, cleanup, err := quickInit()
+			if err != nil {
+				return err
+			}
+			defer cleanup()
 
-		if err := p.Disable(context.Background()); err != nil {
-			return err
-		}
-		fmt.Printf("%s%d disabled\n", label, n)
-		return nil
+			rmio := isRMIOMode(appCtx.Board.ConfigMode)
+			var p peripheral.Peripheral
+			if rmio {
+				p, err = appCtx.Registry.Get(fmt.Sprintf("%s%d", prefix, n))
+			} else {
+				p, err = pickMuxPeripheral(appCtx.Registry, fmt.Sprintf("%s%d", label, n), fmt.Sprintf("%s%dm", prefix, n), mux)
+			}
+			if err != nil {
+				return err
+			}
+
+			if err := p.Disable(context.Background()); err != nil {
+				return err
+			}
+			if rmio {
+				fmt.Printf("%s%d disabled\n", label, n)
+			} else {
+				fmt.Printf("%s%d disabled (%s)\n", label, n, muxTag(p.ID()))
+			}
+			return nil
+		},
 	}
+	c.Flags().IntVar(&mux, "mux", -1, "Pin mux index (fixed-mux boards only, auto-selected when unique)")
+	return c
+}
+
+// isRMIOMode reports whether the board routes peripheral pins through RM_IO.
+func isRMIOMode(mode string) bool {
+	return strings.ToLower(mode) == "rmio"
+}
+
+// muxTag extracts the trailing mux index from a fixed-mux peripheral ID,
+// for example uart3m0 becomes "M0".
+func muxTag(id string) string {
+	if i := strings.LastIndexByte(id, 'm'); i >= 0 && i+1 < len(id) {
+		return "M" + id[i+1:]
+	}
+	return id
+}
+
+// pickMuxPeripheral resolves a fixed-mux peripheral by its mux-qualified ID
+// prefix (for example "uart3m"). When mux is negative and the board registers
+// exactly one mux for that peripheral, it is selected automatically.
+func pickMuxPeripheral(reg *peripheral.Registry, label, idPrefix string, mux int) (peripheral.Peripheral, error) {
+	var matches []string
+	for _, item := range reg.All() {
+		id := item.ID()
+		if !strings.HasPrefix(id, idPrefix) {
+			continue
+		}
+		if _, err := strconv.Atoi(strings.TrimPrefix(id, idPrefix)); err != nil {
+			continue
+		}
+		matches = append(matches, id)
+	}
+	if len(matches) == 0 {
+		return nil, fmt.Errorf("no %s registered on this board", label)
+	}
+	if mux < 0 {
+		if len(matches) > 1 {
+			return nil, fmt.Errorf("%s has multiple mux options: %s (use --mux to choose one)", label, strings.Join(matches, ", "))
+		}
+		return reg.Get(matches[0])
+	}
+	id := fmt.Sprintf("%s%d", idPrefix, mux)
+	for _, match := range matches {
+		if match == id {
+			return reg.Get(id)
+		}
+	}
+	return nil, fmt.Errorf("unknown peripheral %q (available: %s)", id, strings.Join(matches, ", "))
+}
+
+func pwmMuxPrefix(naming string, ctrl, ch int) string {
+	if naming == "v2" {
+		return fmt.Sprintf("pwm%d_%dm", ctrl, ch)
+	}
+	return fmt.Sprintf("pwm%dm", ch)
 }
 
 func parsePeriphNum(s string, min, max int, label string) (int, error) {
@@ -723,4 +1015,11 @@ func pinStr(pin int) string {
 		return "disabled"
 	}
 	return fmt.Sprintf("RM_IO%d", pin)
+}
+
+func onOff(v bool) string {
+	if v {
+		return "on"
+	}
+	return "off"
 }
