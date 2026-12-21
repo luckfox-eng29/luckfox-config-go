@@ -3,3 +3,4 @@ ref/
 .vscode/
 .trae/
 AGENTS.md
+__pycache__/

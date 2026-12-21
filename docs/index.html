@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>luckfox-config</title>
+<meta name="description" content="luckfox-config release downloads and manifest viewer">
+<link rel="icon" type="image/png" href="assets/luckfox-logo.png">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#/" aria-label="luckfox-config">
+      <img class="brand-logo" src="assets/luckfox-logo.png" alt="Luckfox" width="36" height="36">
+      <span class="brand-name">luckfox-config</span>
+    </a>
+    <div class="topbar-actions">
+      <button type="button" class="theme-toggle" id="themeToggle" aria-label="Toggle theme">
+        <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4V2m0 20v-2m8-8h2M2 12h2m13.66-5.66 1.41-1.41M4.93 19.07l1.41-1.41m0-11.32L4.93 4.93m14.14 14.14-1.41-1.41M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10Z"/></svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="page">
+  <div class="crumb-row">
+    <nav class="crumbs" id="crumbs" aria-label="Breadcrumb"></nav>
+  </div>
+
+  <section class="table-card" aria-live="polite">
+    <div class="table-head" id="tableHead"></div>
+    <div class="table-body" id="tableBody"></div>
+  </section>
+</main>
+
+<div class="modal" id="jsonModal" hidden>
+  <div class="modal-backdrop" data-close="1"></div>
+  <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="jsonTitle">
+    <div class="modal-head">
+      <div class="modal-title" id="jsonTitle"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline" id="jsonCopyRaw">Copy all</button>
+        <button type="button" class="btn btn-ghost" id="jsonClose" aria-label="Close">&times;</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <pre class="code" id="jsonRaw"></pre>
+    </div>
+  </div>
+</div>
+
+<script src="assets/app.js"></script>
+</body>
+</html>

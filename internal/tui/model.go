@@ -98,6 +98,7 @@ func LoadingWork(text string, work tea.Cmd) tea.Cmd {
 
 // AppContext holds shared state passed to all screens.
 type AppContext struct {
+	ota      *otaSession
 	Board    *board.BoardConfig
 	Diagram  *pindiagram.PinDiagram
 	Cfg      *config.Store
@@ -122,6 +123,9 @@ type AppModel struct {
 // New creates the root AppModel with the main menu as the initial screen.
 // Default dimensions are set for serial terminals that don't report window size.
 func New(appCtx *AppContext) AppModel {
+	if appCtx.ota == nil {
+		appCtx.ota = newOTASession(appCtx.Ctx)
+	}
 	mainMenu := newMainMenu(appCtx)
 	return AppModel{
 		stack:  []tea.Model{mainMenu},
@@ -132,14 +136,49 @@ func New(appCtx *AppContext) AppModel {
 }
 
 func (a AppModel) Init() tea.Cmd {
-	if len(a.stack) > 0 {
-		return a.stack[0].Init()
+	if len(a.stack) == 0 {
+		return nil
 	}
-	return nil
+	return a.stack[0].Init()
 }
 
 func (a AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case otaInstalledMsg, otaDownloadedMsg:
+		if len(a.stack) > 0 {
+			if _, ok := a.stack[len(a.stack)-1].(*otaMenu); ok {
+				break
+			}
+		}
+		if a.appCtx.ota != nil {
+			switch result := msg.(type) {
+			case otaInstalledMsg:
+				a.appCtx.ota.finishInstall(result)
+			case otaDownloadedMsg:
+				a.appCtx.ota.cancelCheck()
+				a.appCtx.ota.finishDownload(result)
+			}
+		} else if result, ok := msg.(otaDownloadedMsg); ok && result.stage != nil {
+			_ = result.stage.Discard()
+		}
+		return a, nil
+	case otaBackMsg:
+		if len(a.stack) > 1 {
+			if _, ok := a.stack[len(a.stack)-1].(*otaMenu); ok {
+				return a.Update(NavigatePopMsg{})
+			}
+		}
+		return a, nil
+	case otaFinishedMsg:
+		if len(a.stack) == 0 {
+			return a, nil
+		}
+		if _, ok := a.stack[len(a.stack)-1].(*otaMenu); !ok {
+			if a.appCtx.ota != nil {
+				a.appCtx.ota.finish(msg)
+			}
+			return a, nil
+		}
 	case tea.WindowSizeMsg:
 		// Serial consoles may answer the size query with 0x0. Overwriting the
 		// 80x24 defaults set in New() with that would turn padScreen into a
@@ -150,11 +189,21 @@ func (a AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.width, a.height = msg.Width, msg.Height
 		// Fall through to delegate to top model
 	case NavigatePushMsg:
+		if m, ok := msg.Model.(*otaMenu); ok {
+			m.width = a.width
+			m.height = a.height
+		}
 		a.stack = append(a.stack, msg.Model)
 		return a, tea.Batch(tea.ClearScreen, msg.Model.Init())
 
 	case NavigatePopMsg:
+		if a.appCtx.ota != nil && a.appCtx.ota.mutating() {
+			return a, nil
+		}
 		if len(a.stack) > 1 {
+			if m, ok := a.stack[len(a.stack)-1].(*otaMenu); ok {
+				m.session.cancelCheck()
+			}
 			a.stack = a.stack[:len(a.stack)-1]
 			// Regenerate the menu we return to so its labels reflect changes made
 			// in the sub-menu (e.g. a disabled PWM now reads as disabled) instead
@@ -178,9 +227,15 @@ func (a AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, tea.ClearScreen
 
 	case DoneLoadingMsg:
+		if a.appCtx.ota != nil && a.appCtx.ota.mutating() {
+			return a, nil
+		}
 		pop := msg.PopCount
 		if pop == -1 {
 			// Pop until main menu
+			if a.appCtx.ota != nil {
+				a.appCtx.ota.cancelCheck()
+			}
 			if len(a.stack) > 1 {
 				a.stack = a.stack[:1]
 			}
@@ -189,6 +244,9 @@ func (a AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if pop > 0 {
 			for i := 0; i < pop; i++ {
 				if len(a.stack) > 1 {
+					if m, ok := a.stack[len(a.stack)-1].(*otaMenu); ok {
+						m.session.cancelCheck()
+					}
 					a.stack = a.stack[:len(a.stack)-1]
 				}
 			}
@@ -198,6 +256,12 @@ func (a AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		if msg.String() == "ctrl+c" {
+			if a.appCtx.ota != nil && a.appCtx.ota.mutating() {
+				return a, nil
+			}
+			if a.appCtx.ota != nil {
+				a.appCtx.ota.cancelCheck()
+			}
 			return a, tea.Quit
 		}
 	}
@@ -286,6 +350,7 @@ func newMainMenu(appCtx *AppContext) ListMenuModel {
 
 		items = append(items, MenuItem{Label: "Backup", Value: "backup"})
 		items = append(items, MenuItem{Label: "About / Pin Diagram", Value: "about"})
+		items = append(items, MenuItem{Label: "Update", Value: "ota"})
 		return items
 	}
 
@@ -303,6 +368,8 @@ func newMainMenu(appCtx *AppContext) ListMenuModel {
 			return NavigatePush(newCompatibleAppMenu(appCtx))
 		case "fbtft":
 			return NavigatePush(newFBTFTMenu(appCtx))
+		case "ota":
+			return NavigatePush(newOTAMenu(appCtx.ota))
 		case "backup":
 			return NavigatePush(newBackupMenu(appCtx))
 		case "about":

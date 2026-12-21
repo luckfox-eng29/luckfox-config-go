@@ -40,10 +40,10 @@ make build-arm64
 
 ## 通过 curl 安装（推荐）
 
-会从 GitHub Release 下载最新版本并安装到 `/usr/bin`（若无 sudo 则安装到 `~/.local/bin`）。
+会从 GitHub Pages 发布站点下载最新版本并安装到 `/usr/bin`（若无 sudo 则安装到 `~/.local/bin`）。
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/LuckfoxTECH/luckfox-config-go/master/script/install.sh | bash
+curl -sSL https://luckfoxtech.github.io/luckfox-config-go/install.sh | bash
 ```
 
 ## 快速开始

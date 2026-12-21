@@ -73,10 +73,11 @@ func main() {
 			RunE:  runShow,
 		},
 		&cobra.Command{
-			Use:   "update",
+			Use:   "update-fdt",
 			Short: "Refresh FDT from boot partition",
 			RunE:  runUpdate,
 		},
+		newOTAUpdateCommand(),
 	)
 
 	if err := root.Execute(); err != nil {

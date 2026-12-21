@@ -40,10 +40,10 @@ The outputs are placed in `dist/`:
 
 ## Install via curl (recommended)
 
-This installs the latest GitHub Release binary to `/usr/bin` (or `~/.local/bin` if sudo is not available).
+This installs the latest binary from the GitHub Pages release site to `/usr/bin` (or `~/.local/bin` if sudo is not available).
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/LuckfoxTECH/luckfox-config-go/master/script/install.sh | bash
+curl -sSL https://luckfoxtech.github.io/luckfox-config-go/install.sh | bash
 ```
 
 ## Quick start

@@ -8,17 +8,24 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
 	"luckfox-config/internal/backup"
 	"luckfox-config/internal/board"
 	"luckfox-config/internal/config"
+	"luckfox-config/internal/ota"
 	"luckfox-config/internal/peripheral"
 	"luckfox-config/internal/tui"
+	"luckfox-config/internal/version"
 )
 
 // registerPeripheralCommands adds all peripheral subcommands to root.
@@ -1022,4 +1029,155 @@ func onOff(v bool) string {
 		return "on"
 	}
 	return "off"
+}
+
+// ─── OTA update ───────────────────────────────────────────────────────────────
+
+func newOTAUpdateCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "update",
+		Short: "Check for and install the latest OTA update",
+		Args:  cobra.NoArgs,
+		RunE:  runOTAUpdate,
+	}
+}
+
+func runOTAUpdate(cmd *cobra.Command, _ []string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	out := cmd.OutOrStdout()
+	updater := ota.NewUpdater(ota.DefaultConfig())
+
+	fmt.Fprintf(out, "Current version: %s\n", version.Version)
+	result, err := updater.Check(ctx)
+	if err != nil {
+		return fmt.Errorf("check for updates: %w", err)
+	}
+	switch result.Status {
+	case ota.UpToDate:
+		fmt.Fprintf(out, "No update available (current: %s, latest: %s)\n", result.CurrentVersion, result.Release.Version)
+		return nil
+	case ota.LocalNewer:
+		fmt.Fprintf(out, "No update available (installed %s is newer than latest %s)\n", result.CurrentVersion, result.Release.Version)
+		return nil
+	case ota.UpdateAvailable:
+	default:
+		return fmt.Errorf("unexpected update status %q", result.Status)
+	}
+
+	fmt.Fprintf(out, "Update available: %s -> %s\n", result.CurrentVersion, result.Release.Version)
+	fmt.Fprintf(out, "Downloading from %s\n", result.SourceURL)
+	progress := newOTAProgressPrinter(out)
+	stage, err := updater.Download(ctx, result.Release, progress.Update)
+	progress.Finish()
+	if err != nil {
+		if stage != nil {
+			_ = stage.Discard()
+		}
+		return fmt.Errorf("download update: %w", err)
+	}
+	if stage == nil {
+		return errors.New("download update: missing verified file")
+	}
+	defer stage.Discard()
+
+	fmt.Fprintf(out, "Installing %s...\n", stage.Release.Version)
+	installed, err := updater.Install(ctx, stage)
+	if err != nil {
+		return fmt.Errorf("install update: %w", err)
+	}
+	fmt.Fprintf(out, "Updated to %s. Restart luckfox-config to use the new version.\n", installed.Version)
+	return nil
+}
+
+type otaProgressPrinter struct {
+	out         io.Writer
+	interactive bool
+	lastStep    int
+	lineLen     int
+	lineOpen    bool
+	validating  bool
+}
+
+func newOTAProgressPrinter(out io.Writer) *otaProgressPrinter {
+	return &otaProgressPrinter{
+		out:         out,
+		interactive: isTerminalWriter(out),
+		lastStep:    -1,
+	}
+}
+
+func isTerminalWriter(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
+}
+
+func (p *otaProgressPrinter) Update(progress ota.DownloadProgress) {
+	if progress.Stage == "validating" {
+		if !p.validating {
+			p.validating = true
+			p.Finish()
+			fmt.Fprintln(p.out, "Verifying download...")
+		}
+		return
+	}
+	if progress.Stage != "" && progress.Stage != "downloading" {
+		return
+	}
+	if progress.Total <= 0 {
+		return
+	}
+	percent := int(progress.Received * 100 / progress.Total)
+	if percent > 100 {
+		percent = 100
+	}
+	if !p.interactive {
+		step := percent / 10
+		if step <= p.lastStep {
+			return
+		}
+		p.lastStep = step
+		fmt.Fprintf(p.out, "Downloading... %d%%\n", step*10)
+		return
+	}
+	const barWidth = 30
+	filled := percent * barWidth / 100
+	bar := strings.Repeat("#", filled) + strings.Repeat("-", barWidth-filled)
+	line := fmt.Sprintf("Downloading... [%s] %3d%%  %s / %s", bar, percent, formatByteSize(progress.Received), formatByteSize(progress.Total))
+	padding := ""
+	if p.lineLen > len(line) {
+		padding = strings.Repeat(" ", p.lineLen-len(line))
+	}
+	fmt.Fprintf(p.out, "\r%s%s", line, padding)
+	p.lineLen = len(line)
+	p.lineOpen = true
+}
+
+func (p *otaProgressPrinter) Finish() {
+	if p.lineOpen {
+		fmt.Fprintln(p.out)
+		p.lineOpen = false
+		p.lineLen = 0
+	}
+}
+
+func formatByteSize(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for n >= div*unit && exp < 4 {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }

@@ -3,20 +3,35 @@
 set -e
 
 BINARY_NAME="luckfox-config"
-REPO="LuckfoxTECH/luckfox-config-go"
+DEFAULT_SITES=(
+    "https://luckfoxtech.github.io/luckfox-config-go"
+    "https://luckfox-eng29.github.io/luckfox-config-go"
+)
+SITES=("${DEFAULT_SITES[@]}")
+if [ -n "${OTA_SITES:-}" ]; then
+    read -r -a SITES <<< "$OTA_SITES"
+fi
+SITE_OVERRIDE=()
 INSTALL_DIR="/usr/bin"
 INSTALL_DIR_SET=false
 FORCE_VERSION=""
 USE_SUDO=false
+PAGES_VERSION=""
 
 usage() {
     echo "Usage: $0 [OPTIONS]"
     echo ""
     echo "Options:"
     echo "  -v, --version VERSION        Specify version/tag to install (default: latest)"
-    echo "  -r, --repo OWNER/REPO        GitHub repo (default: ${REPO})"
     echo "  -d, --install-dir DIR        Install to custom directory (default: auto)"
+    echo "  -s, --site URL               Use only this GitHub Pages release site root (repeatable)"
     echo "  -h, --help                   Show this help message"
+    echo ""
+    echo "Release files are fetched from GitHub Pages only:"
+    for site in "${DEFAULT_SITES[@]}"; do
+        echo "  ${site}"
+    done
+    echo "Set OTA_SITES or pass --site to override the list."
     echo ""
 }
 
@@ -26,13 +41,13 @@ while [[ $# -gt 0 ]]; do
             FORCE_VERSION="$2"
             shift 2
             ;;
-        -r|--repo)
-            REPO="$2"
-            shift 2
-            ;;
         -d|--install-dir)
             INSTALL_DIR="$2"
             INSTALL_DIR_SET=true
+            shift 2
+            ;;
+        -s|--site)
+            SITE_OVERRIDE+=("$2")
             shift 2
             ;;
         -h|--help)
@@ -45,6 +60,13 @@ while [[ $# -gt 0 ]]; do
             exit 1
             ;;
     esac
+done
+
+if [ ${#SITE_OVERRIDE[@]} -gt 0 ]; then
+    SITES=("${SITE_OVERRIDE[@]}")
+fi
+for i in "${!SITES[@]}"; do
+    SITES[$i]="${SITES[$i]%/}"
 done
 
 check_dependencies() {
@@ -76,27 +98,125 @@ detect_arch() {
     esac
 }
 
-get_latest_tag() {
-    curl -sL --fail "https://api.github.com/repos/${REPO}/releases/latest" \
-        | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' \
-        | head -n 1
+short_platform() {
+    case "$1" in
+        arm)    echo "armv7" ;;
+        arm64)  echo "arm64" ;;
+        *)      echo "$1" ;;
+    esac
 }
 
-download_binary() {
-    local tag="$1"
-    local arch="$2"
-    local filename="${BINARY_NAME}-${arch}"
-    local url="https://github.com/${REPO}/releases/download/${tag}/${filename}"
+manifest_field() {
+    local field="$1"
+    local file="$2"
+    sed -n 's/^[[:space:]]*"'"$field"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$file" | head -n 1
+}
 
-    echo "Downloading ${BINARY_NAME} ${tag} for linux-${arch}..."
-    if curl -#L --fail "$url" -o "/tmp/${filename}"; then
-        echo "Downloaded to /tmp/${filename}"
-        return 0
+fetch_pages_manifest() {
+    local site="$1"
+    local arch="$2"
+    local tag="$3"
+    local manifest="$4"
+    local url=""
+
+    if [ -n "$tag" ]; then
+        url="${site}/${BINARY_NAME}/releases/${tag}/$(short_platform "$arch").json"
     else
-        echo "Error: Failed to download from ${url}"
-        echo "Please check if the release asset exists for your platform"
+        url="${site}/${BINARY_NAME}/$(short_platform "$arch")/latest.json"
+    fi
+
+    curl -sS -L --fail --connect-timeout 20 --max-time 30 "$url" -o "$manifest"
+}
+
+verify_sha256() {
+    local file="$1"
+    local expected="$2"
+    local computed=""
+
+    if [ -z "$expected" ]; then
+        echo "Warning: manifest has no sha256; skipping checksum verification" >&2
+        return 0
+    fi
+
+    if command -v sha256sum &> /dev/null; then
+        computed="$(sha256sum "$file" | awk '{print $1}')"
+    elif command -v shasum &> /dev/null; then
+        computed="$(shasum -a 256 "$file" | awk '{print $1}')"
+    else
+        echo "Warning: no sha256 tool found; skipping checksum verification" >&2
+        return 0
+    fi
+
+    computed="$(printf '%s' "$computed" | tr 'A-Z' 'a-z')"
+    expected="$(printf '%s' "$expected" | tr 'A-Z' 'a-z')"
+    if [ "$computed" != "$expected" ]; then
+        echo "Error: checksum mismatch for ${file} (expected ${expected}, got ${computed})" >&2
         return 1
     fi
+    return 0
+}
+
+download_file() {
+    local url="$1"
+    local target="$2"
+
+    curl -#L --fail --connect-timeout 20 --retry 2 --retry-delay 2 "$url" -o "$target"
+}
+
+try_pages_download() {
+    local site="$1"
+    local arch="$2"
+    local tag="$3"
+    local target="$4"
+    local manifest="/tmp/${BINARY_NAME}-manifest.json"
+    local version=""
+    local url=""
+    local sha=""
+
+    rm -f "$manifest" "$target"
+    if ! fetch_pages_manifest "$site" "$arch" "$tag" "$manifest" 2>/dev/null; then
+        echo "Warning: no release manifest at ${site}" >&2
+        rm -f "$manifest"
+        return 1
+    fi
+
+    version="$(manifest_field version "$manifest")"
+    url="$(manifest_field download_url "$manifest")"
+    sha="$(manifest_field sha256 "$manifest")"
+    rm -f "$manifest"
+
+    if [ -z "$version" ] || [ -z "$url" ]; then
+        echo "Warning: invalid release manifest from ${site}" >&2
+        return 1
+    fi
+    if [ -n "$tag" ] && [ "$version" != "$tag" ]; then
+        echo "Warning: ${site} has version ${version}, expected ${tag}" >&2
+        return 1
+    fi
+    case "$url" in
+        https://*) ;;
+        /*) url="${site}${url}" ;;
+        *) url="${site}/${BINARY_NAME}/${url}" ;;
+    esac
+    case "$url" in
+        https://*) ;;
+        *)
+            echo "Warning: manifest download URL is not HTTPS: ${url}" >&2
+            return 1
+            ;;
+    esac
+
+    echo "Downloading ${BINARY_NAME} ${version} for linux-${arch} from GitHub Pages (${site})..."
+    if ! download_file "$url" "$target"; then
+        rm -f "$target"
+        return 1
+    fi
+    if ! verify_sha256 "$target" "$sha"; then
+        rm -f "$target"
+        return 1
+    fi
+    PAGES_VERSION="$version"
+    return 0
 }
 
 check_install_method_auto() {
@@ -225,34 +345,54 @@ main() {
     fi
 
     ensure_install_method
+
+    local filename="${BINARY_NAME}-${arch}"
+    local target="/tmp/${filename}"
     local tag=""
-    if [ -n "$FORCE_VERSION" ]; then
-        tag="$FORCE_VERSION"
-    else
-        tag="$(get_latest_tag || true)"
-        if [ -z "$tag" ]; then
-            echo "Error: Failed to determine latest release tag from GitHub"
-            echo "Please specify a version with --version"
-            exit 1
-        fi
-    fi
+    local active_source=""
+    local downloaded=false
+    local site=""
+    local -a tags=()
 
     echo "Detected: ${os}-${arch}"
-    echo "GitHub repo: ${REPO}"
+    echo ""
+
+    if [ -n "$FORCE_VERSION" ]; then
+        tags=("$FORCE_VERSION")
+        if [[ ! "$FORCE_VERSION" =~ ^v ]]; then
+            tags+=("v${FORCE_VERSION}")
+        fi
+        for site in "${SITES[@]}"; do
+            for tag in "${tags[@]}"; do
+                if try_pages_download "$site" "$arch" "$tag" "$target"; then
+                    active_source="GitHub Pages (${site})"
+                    downloaded=true
+                    break 2
+                fi
+            done
+        done
+    else
+        for site in "${SITES[@]}"; do
+            if try_pages_download "$site" "$arch" "" "$target"; then
+                tag="$PAGES_VERSION"
+                active_source="GitHub Pages (${site})"
+                downloaded=true
+                break
+            fi
+        done
+    fi
+
+    if [ "$downloaded" != true ]; then
+        echo "Error: No release found for linux-${arch} on GitHub Pages" >&2
+        echo "Checked sites: ${SITES[*]}" >&2
+        echo "Please check the release site and network connectivity"
+        exit 1
+    fi
+
+    echo "Source: ${active_source}"
     echo "Tag: ${tag}"
     echo "Install dir: ${INSTALL_DIR}"
     echo ""
-
-    if ! download_binary "$tag" "$arch"; then
-        if [ -n "$FORCE_VERSION" ] && [[ ! "$FORCE_VERSION" =~ ^v ]]; then
-            tag="v${FORCE_VERSION}"
-            download_binary "$tag" "$arch" || exit 1
-        else
-            exit 1
-        fi
-    fi
-
-    local filename="${BINARY_NAME}-${arch}"
 
     if [ ! -d "$INSTALL_DIR" ]; then
         echo "Creating install directory: ${INSTALL_DIR}"
@@ -265,10 +405,10 @@ main() {
 
     echo "Installing to ${INSTALL_DIR}/${BINARY_NAME}..."
     if [ "$USE_SUDO" = true ]; then
-        sudo mv "/tmp/${filename}" "$INSTALL_DIR/${BINARY_NAME}" || { echo "Error: Failed to move binary"; exit 1; }
+        sudo mv "${target}" "$INSTALL_DIR/${BINARY_NAME}" || { echo "Error: Failed to move binary"; exit 1; }
         sudo chmod +x "$INSTALL_DIR/${BINARY_NAME}" || { echo "Error: Failed to set permissions"; exit 1; }
     else
-        mv "/tmp/${filename}" "$INSTALL_DIR/${BINARY_NAME}" || { echo "Error: Failed to move binary"; exit 1; }
+        mv "${target}" "$INSTALL_DIR/${BINARY_NAME}" || { echo "Error: Failed to move binary"; exit 1; }
         chmod +x "$INSTALL_DIR/${BINARY_NAME}" || { echo "Error: Failed to set permissions"; exit 1; }
     fi
 
