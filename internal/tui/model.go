@@ -165,10 +165,11 @@ func (a AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				if mm.refreshItems != nil {
 					mm.items = mm.refreshItems()
-					if mm.cursor >= len(mm.items) {
-						mm.cursor = 0
+					if mm.list.cursor >= len(mm.items) {
+						mm.list.cursor = 0
 					}
 				}
+				mm.syncList()
 				a.stack[len(a.stack)-1] = mm
 			}
 		} else {
@@ -416,7 +417,9 @@ func (v pinDiagramView) View() string {
 		end = len(lines)
 	}
 	visible := lines[v.offset:end]
-	return titleStyle.Render("Pin Diagram") + "\n" +
-		strings.Join(visible, "\n") + "\n" +
-		helpStyle.Render("↑/↓/jk scroll • h/esc back")
+	return screen{
+		title: "Pin Diagram",
+		body:  strings.Join(visible, "\n"),
+		help:  helpLine("↑/↓/j/k scroll • esc/h back • q quit"),
+	}.render()
 }

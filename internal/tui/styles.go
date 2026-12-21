@@ -6,7 +6,11 @@
 
 package tui
 
-import "github.com/charmbracelet/lipgloss"
+import (
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+)
 
 var (
 	titleStyle = lipgloss.NewStyle().
@@ -36,10 +40,28 @@ var (
 			MarginTop(1)
 )
 
-var helpKeys = func() string {
-	base := "↑/↓/j/k navigate • 1-9/a-z select • enter select • esc/h back • q quit"
-	if SlowTerminal() {
-		return asciiHelp(base)
-	}
-	return base
-}()
+var helpKeys = asciiHelp("↑/↓/j/k navigate • 1-9/a-z select • enter select • esc/h back • q quit")
+
+func renderTitle(text string) string {
+	return titleStyle.Render("=== " + asciiFold(text) + " ===")
+}
+
+func renderSuccess(text string) string {
+	return successStyle.Render("[+] " + asciiFold(text))
+}
+
+func renderError(text string) string {
+	return errorStyle.Render("[x] " + asciiFold(text))
+}
+
+func helpLine(text string) string {
+	return helpStyle.Render(asciiHelp(asciiFold(text)))
+}
+
+func asciiFold(s string) string {
+	return strings.NewReplacer(
+		"—", "-",
+		"°", " deg",
+		"–", "-",
+	).Replace(s)
+}

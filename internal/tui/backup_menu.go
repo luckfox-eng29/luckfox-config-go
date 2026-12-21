@@ -7,19 +7,19 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 
 	"luckfox-config/internal/backup"
 
+	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
 type backupMenu struct {
 	appCtx       *AppContext
-	cursor       int
 	options      []backup.BackupOption
-	mediaCursor  int
+	parts        listCursor
+	mediaList    listCursor
 	mediaOptions []string
 	backingUp    bool
 	progress     backup.Progress
@@ -29,12 +29,14 @@ type backupMenu struct {
 	selectedPart *backup.BackupOption
 	needMedia    bool // Whether we need to ask for media selection
 	notice       string
+	spinner      spinner.Model
 }
 
 func newBackupMenu(appCtx *AppContext) *backupMenu {
 	m := &backupMenu{
 		appCtx:       appCtx,
 		mediaOptions: []string{"Local (/mnt)", "USB Disk (/mnt/udisk)", "SD Card (/mnt/sdcard)"},
+		spinner:      newListSpinner(),
 	}
 
 	// Load partition options
@@ -45,8 +47,29 @@ func newBackupMenu(appCtx *AppContext) *backupMenu {
 	} else {
 		m.options = options
 	}
+	m.parts.setItems(m.partitionItems())
+	m.mediaList.setItems(m.mediaItems())
 
 	return m
+}
+
+func (m *backupMenu) partitionItems() []listItem {
+	items := make([]listItem, len(m.options))
+	for i, opt := range m.options {
+		items[i] = listItem{
+			Label:    opt.DisplayLabel,
+			Disabled: opt.BackupType == backup.BackupTypeUnsupported,
+		}
+	}
+	return items
+}
+
+func (m *backupMenu) mediaItems() []listItem {
+	items := make([]listItem, len(m.mediaOptions))
+	for i, option := range m.mediaOptions {
+		items[i] = listItem{Label: option}
+	}
+	return items
 }
 
 func (m *backupMenu) Init() tea.Cmd {
@@ -58,6 +81,13 @@ type backupFinishedMsg struct{ err error }
 
 func (m *backupMenu) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case spinner.TickMsg:
+		if m.backingUp {
+			var cmd tea.Cmd
+			m.spinner, cmd = m.spinner.Update(msg)
+			return m, cmd
+		}
+
 	case backupProgressMsg:
 		m.progress = backup.Progress(msg)
 		return m, m.waitForProgress()
@@ -91,105 +121,82 @@ func (m *backupMenu) updatePartitionSelection(msg tea.KeyMsg) (tea.Model, tea.Cm
 	// Any key dismisses a previously shown notice.
 	m.notice = ""
 
-	switch msg.String() {
-	case "up", "k":
-		if m.cursor > 0 {
-			m.cursor--
-		}
-	case "down", "j":
-		if m.cursor < len(m.options) {
-			m.cursor++
-		}
-	case "left", "h":
+	m.parts.setItems(m.partitionItems())
+	action, idx := m.parts.handleKey(msg.String())
+	switch action {
+	case listKeyBack:
 		return m, NavigatePop()
-	case "right", "l", "enter":
-		if m.cursor == len(m.options) {
-			// "Back" option
-			return m, NavigatePop()
-		}
-
-		opt := m.options[m.cursor]
-		if opt.BackupType == backup.BackupTypeUnsupported {
-			// Can't backup unsupported partitions. Say why instead of silently
-			// ignoring the key press.
-			m.notice = opt.DisplayLabel + " cannot be backed up"
-			if opt.Reason != "" {
-				m.notice += ": " + opt.Reason
-			}
-			return m, nil
-		}
-
-		// Select this partition and ask for media
-		m.selectedPart = &opt
-		m.needMedia = true
-		m.mediaCursor = 0
-		return m, nil
-
-	case "q", "esc":
-		return m, NavigatePop()
+	case listKeySelect, listKeyPick:
+		m.selectPartition(idx)
 	}
 	return m, nil
 }
 
+func (m *backupMenu) selectPartition(idx int) {
+	if idx < 0 || idx >= len(m.options) {
+		return
+	}
+	opt := m.options[idx]
+	if opt.BackupType == backup.BackupTypeUnsupported {
+		m.notice = opt.DisplayLabel + " cannot be backed up"
+		if opt.Reason != "" {
+			m.notice += ": " + opt.Reason
+		}
+		return
+	}
+
+	m.selectedPart = &opt
+	m.needMedia = true
+	m.mediaList.moveTo(0)
+}
+
 func (m *backupMenu) updateMediaSelection(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
-	case "up", "k":
-		if m.mediaCursor > 0 {
-			m.mediaCursor--
-		}
-	case "down", "j":
-		if m.mediaCursor < len(m.mediaOptions) {
-			m.mediaCursor++
-		}
-	case "left", "h":
+	m.mediaList.setItems(m.mediaItems())
+	action, idx := m.mediaList.handleKey(msg.String())
+	switch action {
+	case listKeyBack:
 		// Go back to partition selection
 		m.needMedia = false
 		m.selectedPart = nil
 		return m, nil
-	case "right", "l", "enter":
-		if m.mediaCursor == len(m.mediaOptions) {
-			// "Back" option
-			m.needMedia = false
-			m.selectedPart = nil
-			return m, nil
-		}
-
-		// Start backup
-		m.backingUp = true
-		// Leave the media screen: View() renders it first, so without this the
-		// progress and result are never shown and the keys stay blocked forever.
-		m.needMedia = false
-		m.err = nil
-		m.progress = backup.Progress{Percentage: 0, Message: "Initializing..."}
-		m.progressChan = make(chan backup.Progress)
-		m.errChan = make(chan error, 1)
-
-		var media backup.MediaClass
-		switch m.mediaCursor {
-		case 0:
-			media = backup.Local
-		case 1:
-			media = backup.USBDisk
-		case 2:
-			media = backup.SDCard
-		}
-
-		go func() {
-			if m.selectedPart.BackupType == backup.BackupTypeExt4 {
-				m.errChan <- backup.FilesystemBackup(m.selectedPart.Partition.Path, m.selectedPart.Partition.Name, media, m.progressChan)
-			} else if m.selectedPart.BackupType == backup.BackupTypeDD {
-				m.errChan <- backup.DDBackup(m.selectedPart.Partition.Path, media, m.progressChan)
-			}
-		}()
-
-		return m, tea.Batch(m.waitForProgress(), m.waitForFinished())
-
-	case "q", "esc":
-		m.needMedia = false
-		m.selectedPart = nil
-		return m, nil
+	case listKeySelect, listKeyPick:
+		return m.startBackup(idx)
 	}
 	return m, nil
+}
+
+func (m *backupMenu) startBackup(mediaIdx int) (tea.Model, tea.Cmd) {
+	if mediaIdx < 0 || mediaIdx >= len(m.mediaOptions) {
+		return m, nil
+	}
+
+	m.backingUp = true
+	m.needMedia = false
+	m.err = nil
+	m.progress = backup.Progress{Percentage: 0, Message: "Initializing..."}
+	m.progressChan = make(chan backup.Progress)
+	m.errChan = make(chan error, 1)
+
+	var media backup.MediaClass
+	switch mediaIdx {
+	case 0:
+		media = backup.Local
+	case 1:
+		media = backup.USBDisk
+	case 2:
+		media = backup.SDCard
+	}
+
+	part := m.selectedPart
+	go func() {
+		if part.BackupType == backup.BackupTypeExt4 {
+			m.errChan <- backup.FilesystemBackup(part.Partition.Path, part.Partition.Name, media, m.progressChan)
+		} else if part.BackupType == backup.BackupTypeDD {
+			m.errChan <- backup.DDBackup(part.Partition.Path, media, m.progressChan)
+		}
+	}()
+
+	return m, tea.Batch(m.spinner.Tick, m.waitForProgress(), m.waitForFinished())
 }
 
 func (m *backupMenu) waitForProgress() tea.Cmd {
@@ -210,105 +217,57 @@ func (m *backupMenu) waitForFinished() tea.Cmd {
 }
 
 func (m *backupMenu) View() string {
-	var sb strings.Builder
-
 	if m.needMedia {
 		return m.viewMediaSelection()
 	}
 
-	sb.WriteString(titleStyle.Render("Backup Partition"))
-	sb.WriteString("\n\n")
-
+	body := ""
+	message := ""
 	if m.backingUp {
-		sb.WriteString(fmt.Sprintf("[%d%%] %s\n\n", m.progress.Percentage, m.progress.Message))
-		sb.WriteString(dimStyle.Render("Please wait..."))
+		body = progressBlock(m.spinner.View(), int64(m.progress.Percentage), 100, m.progress.Message)
 	} else {
+		if len(m.options) == 0 {
+			body = dimStyle.Render("No partitions found.")
+		} else {
+			m.parts.setItems(m.partitionItems())
+			body = m.parts.renderRows()
+		}
+
+		var messages []string
 		if m.err != nil {
 			errText := strings.ReplaceAll(m.err.Error(), "\n", " | ")
-			sb.WriteString(errorStyle.Render(fmt.Sprintf("✗ Error: %s", errText)))
-			sb.WriteString("\n\n")
+			messages = append(messages, renderError(errText))
 		} else if m.progress.Percentage == 100 {
-			sb.WriteString(successStyle.Render("✓ Backup successful!"))
-			sb.WriteString("\n\n")
+			messages = append(messages, renderSuccess("Backup successful!"))
 		}
-
 		if m.notice != "" {
-			sb.WriteString(errorStyle.Render("✗ " + m.notice))
-			sb.WriteString("\n\n")
+			messages = append(messages, renderError(m.notice))
 		}
-
-		if len(m.options) == 0 {
-			sb.WriteString(dimStyle.Render("No partitions found."))
-			sb.WriteString("\n\n")
-		} else {
-			sb.WriteString(dimStyle.Render("Select a partition to backup:"))
-			sb.WriteString("\n\n")
-
-			for i, opt := range m.options {
-				cursor := "  "
-				style := normalStyle
-				if m.cursor == i {
-					cursor = "> "
-					style = selectedStyle
-				}
-
-				line := fmt.Sprintf("%s %s", cursor, opt.DisplayLabel)
-				if opt.BackupType == backup.BackupTypeUnsupported {
-					sb.WriteString(dimStyle.Render(line))
-				} else {
-					sb.WriteString(style.Render(line))
-				}
-				sb.WriteByte('\n')
-			}
-		}
-
-		// Back option
-		cursor := "  "
-		style := normalStyle
-		if m.cursor == len(m.options) {
-			cursor = "> "
-			style = selectedStyle
-		}
-		sb.WriteString(style.Render(fmt.Sprintf("%s Back", cursor)))
-		sb.WriteString("\n\n")
-		sb.WriteString(helpStyle.Render(helpKeys))
+		message = strings.Join(messages, "\n")
 	}
-	return sb.String()
+
+	return screen{
+		title:   "Backup Partition",
+		body:    body,
+		message: message,
+		help:    helpLine(helpKeys),
+	}.render()
 }
 
 func (m *backupMenu) viewMediaSelection() string {
-	var sb strings.Builder
-
-	sb.WriteString(titleStyle.Render("Select Backup Destination"))
-	sb.WriteString("\n\n")
-
+	var context []contextField
 	if m.selectedPart != nil {
-		sb.WriteString(dimStyle.Render(fmt.Sprintf("Partition: %s", m.selectedPart.DisplayLabel)))
-		sb.WriteString("\n\n")
+		context = append(context, contextField{
+			label: "Partition",
+			value: asciiFold(m.selectedPart.DisplayLabel),
+		})
 	}
 
-	for i, option := range m.mediaOptions {
-		cursor := "  "
-		style := normalStyle
-		if m.mediaCursor == i {
-			cursor = "> "
-			style = selectedStyle
-		}
-		line := fmt.Sprintf("%s %s", cursor, option)
-		sb.WriteString(style.Render(line))
-		sb.WriteByte('\n')
-	}
-
-	// Back option
-	cursor := "  "
-	style := normalStyle
-	if m.mediaCursor == len(m.mediaOptions) {
-		cursor = "> "
-		style = selectedStyle
-	}
-	sb.WriteString(style.Render(fmt.Sprintf("%s Back", cursor)))
-	sb.WriteString("\n\n")
-	sb.WriteString(helpStyle.Render("←/h: back • ↑/k,↓/j: navigate • →/l/enter: select"))
-
-	return sb.String()
+	m.mediaList.setItems(m.mediaItems())
+	return screen{
+		title:   "Select Backup Destination",
+		context: context,
+		body:    m.mediaList.renderRows(),
+		help:    helpLine(helpKeys),
+	}.render()
 }

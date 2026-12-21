@@ -8,7 +8,6 @@ package tui
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
@@ -28,7 +27,7 @@ type MenuItem struct {
 type ListMenuModel struct {
 	title        string
 	items        []MenuItem
-	cursor       int
+	list         listCursor
 	onSelect     func(item MenuItem) tea.Cmd
 	refreshItems func() []MenuItem
 	message      string // status/error message
@@ -39,16 +38,23 @@ type ListMenuModel struct {
 
 // NewListMenu creates a menu with the given items and selection callback.
 func NewListMenu(title string, items []MenuItem, onSelect func(MenuItem) tea.Cmd) ListMenuModel {
-	s := spinner.New()
-	s.Spinner = spinner.Dot
-	s.Style = successStyle
-
-	return ListMenuModel{
+	m := ListMenuModel{
 		title:    title,
 		items:    items,
 		onSelect: onSelect,
-		spinner:  s,
+		spinner:  newListSpinner(),
 	}
+	m.syncList()
+	return m
+}
+
+// Call syncList whenever the item slice changes.
+func (m *ListMenuModel) syncList() {
+	items := make([]listItem, len(m.items))
+	for i, item := range m.items {
+		items[i] = listItem{Label: item.Label, Desc: item.Desc, Disabled: item.Disabled}
+	}
+	m.list.setItems(items)
 }
 
 // WithRefresh sets a function to re-generate items, called when receiving StatusMsg.
@@ -74,6 +80,7 @@ func (m ListMenuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.refreshItems != nil {
 			m.items = m.refreshItems()
 		}
+		m.syncList()
 		return m, tea.Batch(m.spinner.Tick, msg.Work)
 	case LoadingMsg:
 		m.isLoading = true
@@ -82,6 +89,7 @@ func (m ListMenuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.refreshItems != nil {
 			m.items = m.refreshItems()
 		}
+		m.syncList()
 		cmds := []tea.Cmd{m.spinner.Tick}
 		if msg.Duration > 0 {
 			cmds = append(cmds, tea.Tick(msg.Duration, func(t time.Time) tea.Msg {
@@ -93,49 +101,18 @@ func (m ListMenuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.isLoading {
 			return m, nil
 		}
-		switch msg.String() {
-		case "up", "k":
-			if m.cursor > 0 {
-				m.cursor--
-			}
-		case "down", "j":
-			if m.cursor < len(m.items)-1 {
-				m.cursor++
-			}
-		case "left", "h":
+		m.syncList()
+		action, idx := m.list.handleKey(msg.String())
+		switch action {
+		case listKeyBack:
 			return m, NavigatePop()
-		case "right", "l", "enter", " ":
-			if len(m.items) > 0 && m.onSelect != nil {
-				if m.blocked(m.cursor) {
+		case listKeySelect, listKeyPick:
+			if m.onSelect != nil && idx >= 0 && idx < len(m.items) {
+				if m.blocked(idx) {
 					return m, nil
 				}
-				return m, m.onSelect(m.items[m.cursor])
+				return m, m.onSelect(m.items[idx])
 			}
-		case "1", "2", "3", "4", "5", "6", "7", "8", "9":
-			idx := int(msg.String()[0] - '1')
-			if idx < len(m.items) {
-				m.cursor = idx
-				if m.onSelect != nil {
-					if m.blocked(idx) {
-						return m, nil
-					}
-					return m, m.onSelect(m.items[m.cursor])
-				}
-			}
-		case "a", "b", "c", "d", "e", "f", "g", "i", "m", "n", "o", "p", "r", "s", "t", "u", "v", "w", "x", "y", "z":
-			char := msg.String()[0]
-			idx := int(char-'a') + 9
-			if idx < len(m.items) {
-				m.cursor = idx
-				if m.onSelect != nil {
-					if m.blocked(idx) {
-						return m, nil
-					}
-					return m, m.onSelect(m.items[m.cursor])
-				}
-			}
-		case "esc", "q":
-			return m, NavigatePop()
 		}
 	case StatusMsg:
 		m.isLoading = false
@@ -144,6 +121,7 @@ func (m ListMenuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.refreshItems != nil {
 			m.items = m.refreshItems()
 		}
+		m.syncList()
 	}
 	return m, nil
 }
@@ -161,57 +139,23 @@ func (m *ListMenuModel) blocked(idx int) bool {
 }
 
 func (m ListMenuModel) View() string {
-	var sb strings.Builder
-
-	sb.WriteString(titleStyle.Render(m.title))
-	sb.WriteByte('\n')
-
-	for i, item := range m.items {
-		cursor := "  "
-		style := normalStyle
-		if i == m.cursor {
-			cursor = "> "
-			style = selectedStyle
-		}
-		if item.Disabled {
-			style = dimStyle
-		}
-		// Show index for numeric selection (1-based) or alphabet (for > 9)
-		idxStr := "  "
-		if i < 9 {
-			idxStr = fmt.Sprintf("%d.", i+1)
-		} else if i < 35 { // 9 + 26 letters
-			char := rune('a' + (i - 9))
-			// Skip keys used for navigation: h, j, k, l, q
-			if char == 'h' || char == 'j' || char == 'k' || char == 'l' || char == 'q' {
-				idxStr = "  "
-			} else {
-				idxStr = string(char) + "."
-			}
-		}
-		line := fmt.Sprintf("%s %s %s", cursor, idxStr, item.Label)
-		if item.Desc != "" {
-			line += dimStyle.Render("  " + item.Desc)
-		}
-		sb.WriteString(style.Render(line))
-		sb.WriteByte('\n')
-	}
-
+	m.syncList()
+	message := ""
 	if m.message != "" {
-		sb.WriteByte('\n')
 		if m.isLoading {
-			sb.WriteString(m.spinner.View() + " " + successStyle.Render(m.message))
+			message = spinnerLine(m.spinner.View(), m.message)
 		} else if m.isError {
-			sb.WriteString(errorStyle.Render("✗ " + m.message))
+			message = renderError(m.message)
 		} else {
-			sb.WriteString(successStyle.Render("✓ " + m.message))
+			message = renderSuccess(m.message)
 		}
-		sb.WriteByte('\n')
 	}
-
-	sb.WriteByte('\n')
-	sb.WriteString(helpStyle.Render(helpKeys))
-	return sb.String()
+	return screen{
+		title:   m.title,
+		body:    m.list.renderRows(),
+		message: message,
+		help:    helpLine(helpKeys),
+	}.render()
 }
 
 // SetMessage sets a status message on the menu.

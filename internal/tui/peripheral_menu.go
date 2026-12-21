@@ -855,6 +855,20 @@ func bitFlag(label string) func(string) error {
 	}
 }
 
+// numericField reports whether the field at i only accepts validated numeric
+// input, so j/k can be used for field navigation instead of typing.
+func (f pinInputForm) numericField(i int) bool {
+	return i >= 0 && i < len(f.fields) && f.fields[i].Validate != nil
+}
+
+// moveFocus moves the input focus by delta, wrapping around.
+func (f *pinInputForm) moveFocus(delta int) {
+	f.inputs[f.focused].Blur()
+	n := len(f.inputs)
+	f.focused = (f.focused + delta + n) % n
+	f.inputs[f.focused].Focus()
+}
+
 // pinInputForm is a multi-field text input screen. Labels are rendered as a
 // static column so the field names stay visible while typing, and rejected
 // edits are reported inline instead of surfacing as a late submit error.
@@ -887,10 +901,6 @@ func newPinInputForm(title string, fields []pinField, onSubmit func([]string) te
 	}
 	inputs[0].Focus()
 
-	s := spinner.New()
-	s.Spinner = spinner.Dot
-	s.Style = successStyle
-
 	return pinInputForm{
 		title:    title,
 		fields:   fields,
@@ -898,7 +908,7 @@ func newPinInputForm(title string, fields []pinField, onSubmit func([]string) te
 		errs:     make([]string, len(fields)),
 		labelW:   labelW,
 		onSubmit: onSubmit,
-		spinner:  s,
+		spinner:  newListSpinner(),
 	}
 }
 
@@ -940,14 +950,18 @@ func (f pinInputForm) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg.String() {
 		case "esc":
 			return f, NavigatePop()
-		case "tab", "down":
-			f.inputs[f.focused].Blur()
-			f.focused = (f.focused + 1) % len(f.inputs)
-			f.inputs[f.focused].Focus()
-		case "shift+tab", "up":
-			f.inputs[f.focused].Blur()
-			f.focused = (f.focused - 1 + len(f.inputs)) % len(f.inputs)
-			f.inputs[f.focused].Focus()
+		case "down", "j":
+			if msg.String() == "j" && !f.numericField(f.focused) {
+				break // let text fields accept the letter
+			}
+			f.moveFocus(1)
+			return f, nil
+		case "up", "k":
+			if msg.String() == "k" && !f.numericField(f.focused) {
+				break // let text fields accept the letter
+			}
+			f.moveFocus(-1)
+			return f, nil
 		case "enter":
 			if f.focused < len(f.inputs)-1 {
 				// advance to next field
@@ -987,9 +1001,7 @@ func (f *pinInputForm) validate(i int, prev string) {
 }
 
 func (f pinInputForm) View() string {
-	var sb strings.Builder
-	sb.WriteString(titleStyle.Render(f.title))
-	sb.WriteByte('\n')
+	var body strings.Builder
 	for i, inp := range f.inputs {
 		marker := "  "
 		label := normalStyle.Render(f.fields[i].Label)
@@ -998,24 +1010,34 @@ func (f pinInputForm) View() string {
 			label = selectedStyle.Render(f.fields[i].Label)
 		}
 		gap := strings.Repeat(" ", f.labelW-len(f.fields[i].Label)+2)
-		sb.WriteString(marker + label + gap + inp.View() + "\n")
+		body.WriteString(marker + label + gap + inp.View() + "\n")
 		if f.errs[i] != "" {
-			sb.WriteString("  " + strings.Repeat(" ", f.labelW+2) + errorStyle.Render("✗ "+f.errs[i]) + "\n")
+			body.WriteString("  " + strings.Repeat(" ", f.labelW+2) + renderError(f.errs[i]) + "\n")
 		}
 	}
+	message := ""
 	if f.message != "" {
-		sb.WriteByte('\n')
 		if f.isLoading {
-			sb.WriteString(f.spinner.View() + " " + successStyle.Render(f.message))
+			message = spinnerLine(f.spinner.View(), f.message)
 		} else if f.isError {
-			sb.WriteString(errorStyle.Render("✗ " + f.message))
+			message = renderError(f.message)
 		} else {
-			sb.WriteString(successStyle.Render("✓ " + f.message))
+			message = renderSuccess(f.message)
 		}
 	}
-	sb.WriteByte('\n')
-	sb.WriteString(helpStyle.Render("tab/↓ next field • enter confirm • esc back"))
-	return sb.String()
+	hint := "↑/↓/j/k switch field • enter confirm • esc back"
+	for _, field := range f.fields {
+		if field.Validate == nil {
+			hint = "↑/↓ switch field • enter confirm • esc back"
+			break
+		}
+	}
+	return screen{
+		title:   f.title,
+		body:    body.String(),
+		message: message,
+		help:    helpLine(hint),
+	}.render()
 }
 
 // Ensure interfaces are satisfied
