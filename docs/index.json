@@ -1,0 +1,209 @@
+{
+  "generated_at": "2026-12-21T13:22:44Z",
+  "products": [
+    {
+      "id": "luckfox-config",
+      "updated": "2026-12-21T13:22:44Z",
+      "channels": {
+        "arm64": {
+          "name": "arm64",
+          "path": "luckfox-config/arm64/latest.json",
+          "version": "v0.0.4",
+          "platform": "linux-arm64",
+          "updated": "2026-12-21T13:22:44Z",
+          "size": 8323256,
+          "sha256": "12ee1b966eb909f664e6b74886ed08e0814ef9eb0a90d2474d7d05ae01dc7ea1",
+          "change_log": {
+            "en": "v0.0.4"
+          }
+        },
+        "armv7": {
+          "name": "armv7",
+          "path": "luckfox-config/armv7/latest.json",
+          "version": "v0.0.4",
+          "platform": "linux-armv7",
+          "updated": "2026-12-21T13:22:44Z",
+          "size": 8585400,
+          "sha256": "6a012b22c345e8917b076656a81201dbb7e9c798a18858612869baaa5882c040",
+          "change_log": {
+            "en": "v0.0.4"
+          }
+        }
+      },
+      "releases": [
+        {
+          "version": "v0.0.4",
+          "updated": "2026-12-21T13:22:44Z",
+          "files": [
+            {
+              "kind": "manifest",
+              "name": "arm64.json",
+              "path": "luckfox-config/releases/v0.0.4/arm64.json",
+              "size": 8323256,
+              "updated": "2026-12-21T13:22:44Z",
+              "app_id": "luckfox-config",
+              "version": "v0.0.4",
+              "platform": "linux-arm64",
+              "download_url": "releases/v0.0.4/luckfox-config-arm64",
+              "sha256": "12ee1b966eb909f664e6b74886ed08e0814ef9eb0a90d2474d7d05ae01dc7ea1",
+              "change_log": {
+                "en": "v0.0.4"
+              },
+              "file_size": 284
+            },
+            {
+              "kind": "manifest",
+              "name": "armv7.json",
+              "path": "luckfox-config/releases/v0.0.4/armv7.json",
+              "size": 8585400,
+              "updated": "2026-12-21T13:22:44Z",
+              "app_id": "luckfox-config",
+              "version": "v0.0.4",
+              "platform": "linux-armv7",
+              "download_url": "releases/v0.0.4/luckfox-config-arm",
+              "sha256": "6a012b22c345e8917b076656a81201dbb7e9c798a18858612869baaa5882c040",
+              "change_log": {
+                "en": "v0.0.4"
+              },
+              "file_size": 282
+            },
+            {
+              "kind": "binary",
+              "name": "luckfox-config-arm",
+              "path": "luckfox-config/releases/v0.0.4/luckfox-config-arm",
+              "size": 8585400,
+              "updated": "2026-12-21T13:22:44Z",
+              "version": "v0.0.4",
+              "platform": "linux-armv7",
+              "sha256": "6a012b22c345e8917b076656a81201dbb7e9c798a18858612869baaa5882c040",
+              "declared_size": 8585400
+            },
+            {
+              "kind": "binary",
+              "name": "luckfox-config-arm64",
+              "path": "luckfox-config/releases/v0.0.4/luckfox-config-arm64",
+              "size": 8323256,
+              "updated": "2026-12-21T13:22:44Z",
+              "version": "v0.0.4",
+              "platform": "linux-arm64",
+              "sha256": "12ee1b966eb909f664e6b74886ed08e0814ef9eb0a90d2474d7d05ae01dc7ea1",
+              "declared_size": 8323256
+            }
+          ],
+          "platforms": {
+            "linux-arm64": {
+              "version": "v0.0.4",
+              "platform": "linux-arm64",
+              "manifest_path": "luckfox-config/releases/v0.0.4/arm64.json",
+              "binary_path": "luckfox-config/releases/v0.0.4/luckfox-config-arm64",
+              "size": 8323256,
+              "sha256": "12ee1b966eb909f664e6b74886ed08e0814ef9eb0a90d2474d7d05ae01dc7ea1",
+              "change_log": {
+                "en": "v0.0.4"
+              }
+            },
+            "linux-armv7": {
+              "version": "v0.0.4",
+              "platform": "linux-armv7",
+              "manifest_path": "luckfox-config/releases/v0.0.4/armv7.json",
+              "binary_path": "luckfox-config/releases/v0.0.4/luckfox-config-arm",
+              "size": 8585400,
+              "sha256": "6a012b22c345e8917b076656a81201dbb7e9c798a18858612869baaa5882c040",
+              "change_log": {
+                "en": "v0.0.4"
+              }
+            }
+          }
+        }
+      ],
+      "files": [
+        {
+          "kind": "manifest",
+          "name": "latest.json",
+          "path": "luckfox-config/arm64/latest.json",
+          "size": 8323256,
+          "updated": "2026-12-21T13:22:44Z",
+          "app_id": "luckfox-config",
+          "version": "v0.0.4",
+          "platform": "linux-arm64",
+          "download_url": "releases/v0.0.4/luckfox-config-arm64",
+          "sha256": "12ee1b966eb909f664e6b74886ed08e0814ef9eb0a90d2474d7d05ae01dc7ea1",
+          "change_log": {
+            "en": "v0.0.4"
+          },
+          "file_size": 284
+        },
+        {
+          "kind": "manifest",
+          "name": "latest.json",
+          "path": "luckfox-config/armv7/latest.json",
+          "size": 8585400,
+          "updated": "2026-12-21T13:22:44Z",
+          "app_id": "luckfox-config",
+          "version": "v0.0.4",
+          "platform": "linux-armv7",
+          "download_url": "releases/v0.0.4/luckfox-config-arm",
+          "sha256": "6a012b22c345e8917b076656a81201dbb7e9c798a18858612869baaa5882c040",
+          "change_log": {
+            "en": "v0.0.4"
+          },
+          "file_size": 282
+        },
+        {
+          "kind": "manifest",
+          "name": "arm64.json",
+          "path": "luckfox-config/releases/v0.0.4/arm64.json",
+          "size": 8323256,
+          "updated": "2026-12-21T13:22:44Z",
+          "app_id": "luckfox-config",
+          "version": "v0.0.4",
+          "platform": "linux-arm64",
+          "download_url": "releases/v0.0.4/luckfox-config-arm64",
+          "sha256": "12ee1b966eb909f664e6b74886ed08e0814ef9eb0a90d2474d7d05ae01dc7ea1",
+          "change_log": {
+            "en": "v0.0.4"
+          },
+          "file_size": 284
+        },
+        {
+          "kind": "manifest",
+          "name": "armv7.json",
+          "path": "luckfox-config/releases/v0.0.4/armv7.json",
+          "size": 8585400,
+          "updated": "2026-12-21T13:22:44Z",
+          "app_id": "luckfox-config",
+          "version": "v0.0.4",
+          "platform": "linux-armv7",
+          "download_url": "releases/v0.0.4/luckfox-config-arm",
+          "sha256": "6a012b22c345e8917b076656a81201dbb7e9c798a18858612869baaa5882c040",
+          "change_log": {
+            "en": "v0.0.4"
+          },
+          "file_size": 282
+        },
+        {
+          "kind": "binary",
+          "name": "luckfox-config-arm",
+          "path": "luckfox-config/releases/v0.0.4/luckfox-config-arm",
+          "size": 8585400,
+          "updated": "2026-12-21T13:22:44Z",
+          "version": "v0.0.4",
+          "platform": "linux-armv7",
+          "sha256": "6a012b22c345e8917b076656a81201dbb7e9c798a18858612869baaa5882c040",
+          "declared_size": 8585400
+        },
+        {
+          "kind": "binary",
+          "name": "luckfox-config-arm64",
+          "path": "luckfox-config/releases/v0.0.4/luckfox-config-arm64",
+          "size": 8323256,
+          "updated": "2026-12-21T13:22:44Z",
+          "version": "v0.0.4",
+          "platform": "linux-arm64",
+          "sha256": "12ee1b966eb909f664e6b74886ed08e0814ef9eb0a90d2474d7d05ae01dc7ea1",
+          "declared_size": 8323256
+        }
+      ]
+    }
+  ]
+}

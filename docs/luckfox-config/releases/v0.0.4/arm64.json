@@ -1,0 +1,11 @@
+{
+  "app_id": "luckfox-config",
+  "version": "v0.0.4",
+  "platform": "linux-arm64",
+  "download_url": "releases/v0.0.4/luckfox-config-arm64",
+  "size": 8323256,
+  "sha256": "12ee1b966eb909f664e6b74886ed08e0814ef9eb0a90d2474d7d05ae01dc7ea1",
+  "change_log": {
+    "en": "v0.0.4"
+  }
+}
